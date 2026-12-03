@@ -1,4 +1,17 @@
-.env
+@'
 venv/
+.venv/
 __pycache__/
-.DS_Store
+*.py[cod]
+.env
+saved_courses/
+evaluation_results/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.log
+'@ | Set-Content -Path .\.gitignore -Encoding UTF8
+
+git rm -r --cached --ignore-unmatch evaluation_results saved_courses
+git status

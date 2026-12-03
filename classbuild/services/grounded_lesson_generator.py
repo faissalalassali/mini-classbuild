@@ -1,7 +1,7 @@
-import json
+﻿import json
 import os
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 from groq import Groq
 
@@ -12,6 +12,8 @@ from ..rag.retriever import DEFAULT_TOP_K, DocumentIndex, SearchResult, search
 
 MIN_PASSAGE_SIMILARITY = 0.30
 DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
+
+PAGE_MENTION = re.compile(r"\b(?:pages?|pp\.?|p\.)\s*(\d+)\b", re.IGNORECASE)
 
 GROUNDING_RULES = (
     "Use only the provided PDF passages as evidence. "
@@ -36,6 +38,44 @@ CITATION_RETRY_NOTE = (
     "Important: At least one section must include valid source_ids from the retrieved passages, "
     "and 'exercises' must contain exactly 2 items with 'question' and 'hint'."
 )
+
+
+def mentioned_pages(text: str) -> List[int]:
+    if not text:
+        return []
+    pages: List[int] = []
+    seen: Set[int] = set()
+    for match in PAGE_MENTION.finditer(text):
+        page_num = int(match.group(1))
+        if page_num not in seen:
+            seen.add(page_num)
+            pages.append(page_num)
+    return pages
+
+
+def uncited_page_mentions(lesson: LessonContent) -> List[str]:
+    cited_pages: Set[int] = set()
+    if lesson.grounding and lesson.grounding.sources:
+        for src in lesson.grounding.sources:
+            cited_pages.add(int(src.page_number))
+
+    parts: List[str] = [lesson.introduction or "", lesson.summary or ""]
+    for sec in lesson.sections:
+        parts.append(sec.heading or "")
+        parts.append(sec.explanation or "")
+        parts.append(sec.example or "")
+    for ex in lesson.exercises:
+        parts.append(ex.question or "")
+        parts.append(ex.hint or "")
+
+    combined_text = "\n".join(parts)
+    problems: List[str] = []
+    for page_num in mentioned_pages(combined_text):
+        if page_num not in cited_pages:
+            problems.append(
+                f"Lesson mentions page {page_num}, which is not among cited pages {sorted(cited_pages)}."
+            )
+    return problems
 
 
 class InsufficientEvidenceError(Exception):
@@ -248,13 +288,17 @@ def draft_to_lesson(
         "grounding": grounding.model_dump(),
     }
 
-    return validate_lesson(
+    lesson = validate_lesson(
         payload,
         expected_lesson_number=draft["lesson_number"],
         expected_title=draft["title"],
         allowed_sources=allowed,
         expected_fingerprint=document.fingerprint,
     )
+    problems = uncited_page_mentions(lesson)
+    if problems:
+        raise ValueError("; ".join(problems))
+    return lesson
 
 
 class GroundedLessonGenerator:
