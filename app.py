@@ -323,7 +323,7 @@ def _restore_saved_course(saved: SavedCourse) -> None:
         }
     st.session_state.quizzes = restored_quizzes
 
-    # Reset transient quiz attempts and chat sessions on load
+    
     st.session_state.quiz_results = {}
     st.session_state.chat_state = LessonChatState()
     st.session_state.last_saved_hash = saved.content_hash()
@@ -425,7 +425,6 @@ if submit_button:
         with st.spinner("🤖 AI is generating your course outline..."):
             try:
                 result = generate_course_outline(topic, difficulty, lesson_count)
-                # Replace previous course only after successful generation and validation
                 st.session_state.session_course_id = uuid.uuid4().hex
                 st.session_state.outline = result
                 st.session_state.topic = topic.strip()
@@ -670,7 +669,6 @@ if st.session_state.outline:
                                     }
                                     st.rerun()
 
-                # الشات التفاعلي الخاص بالدرس (معزول حسب الجلسة والكورس ورقم الدرس وبصمة الملف)
                 st.markdown("---")
                 st.subheader("💬 Lesson Chat")
                 active_doc_fp = doc_fp if (use_pdf_grounding and pdf_allowed) else None
@@ -728,7 +726,6 @@ if st.session_state.outline:
                             except Exception as e:
                                 st.error(f"❌ Chat error: {e}")
 
-# Saved Courses panel
 st.markdown("---")
 st.header("💾 Saved Courses")
 if st.session_state.persistence_notice:
