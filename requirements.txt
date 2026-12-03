@@ -2,3 +2,6 @@ groq
 streamlit
 pydantic>=2.0
 python-dotenv
+pypdf>=4.0
+sentence-transformers>=3.0
+numpy>=1.24
