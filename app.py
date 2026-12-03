@@ -1,4 +1,5 @@
-﻿import streamlit as st
+﻿import os
+import streamlit as st
 
 from classbuild.generator import (
     generate_course_outline,
@@ -8,7 +9,7 @@ from classbuild.generator import (
 from classbuild.models.lesson import LessonContent, LessonExercise, LessonSection
 from classbuild.rag.embeddings import EmbeddingService
 from classbuild.rag.pdf_processor import process_pdf
-from classbuild.rag.retriever import build_index
+from classbuild.rag.retriever import build_index, search
 from classbuild.services.grounded_lesson_generator import (
     GroundedLessonGenerator,
     InsufficientEvidenceError,
@@ -162,11 +163,47 @@ with st.sidebar:
                     st.session_state.rag_index = idx
                     st.success(f"Indexed {doc.filename} ({len(doc.chunks)} chunks)")
                 except Exception as e:
+                    st.session_state.rag_doc = None
+                    st.session_state.rag_index = None
                     st.error(f"❌ PDF indexing error: {e}")
+                finally:
+                    if os.path.exists(temp_path):
+                        try:
+                            os.remove(temp_path)
+                        except OSError:
+                            pass
 
     if st.session_state.rag_doc is not None:
-        st.caption(f"Active PDF: `{st.session_state.rag_doc.filename}`")
-        st.caption(f"Fingerprint: `{st.session_state.rag_doc.fingerprint[:12]}...`")
+        doc = st.session_state.rag_doc
+        page_count = getattr(doc, "page_count", None)
+        if page_count is None:
+            page_count = len({c.page_number for c in doc.chunks}) if doc.chunks else 0
+        st.info(
+            f"**File:** `{doc.filename}`\n\n"
+            f"**Pages:** {page_count} | **Chunks:** {len(doc.chunks)}\n\n"
+            f"**Fingerprint:** `{doc.fingerprint[:12]}...`"
+        )
+        if st.button("Remove PDF", key="remove_pdf_btn"):
+            st.session_state.rag_doc = None
+            st.session_state.rag_index = None
+            st.rerun()
+
+        with st.expander("🔍 Semantic Search (Top 3)"):
+            sem_q = st.text_input("Search uploaded PDF:", key="semantic_search_input")
+            if st.button("Search PDF", key="semantic_search_btn") and sem_q.strip():
+                hits = search(
+                    index=st.session_state.rag_index,
+                    document=st.session_state.rag_doc,
+                    query=sem_q,
+                    service=_get_embed_service(),
+                    top_k=3,
+                )
+                if not hits:
+                    st.caption("No matching passages found.")
+                for h in hits:
+                    st.caption(
+                        f"**[{h.chunk_id} | p.{h.page_number} | score={h.score:.3f}]** {h.text[:220]}..."
+                    )
 
 doc_fp = st.session_state.rag_doc.fingerprint if st.session_state.rag_doc else None
 
@@ -175,7 +212,7 @@ with st.form("course_form"):
     difficulty = st.radio("Difficulty:", ["Beginner", "Intermediate", "Advanced"])
     lesson_count = st.slider("Number of Lessons:", min_value=2, max_value=5, value=3)
     use_pdf_grounding = st.checkbox(
-        "Ground lessons in uploaded PDF (when available)",
+        "Ground lessons and chat in uploaded PDF (when available)",
         value=True,
     )
     submit_button = st.form_submit_button("Generate Course Outline")
@@ -191,6 +228,7 @@ if submit_button:
                 st.session_state.lessons = {}
                 st.session_state.quizzes = {}
                 st.session_state.quiz_results = {}
+                st.session_state.chat_state = LessonChatState()
                 st.success("✅ Course generated successfully!")
             except Exception as e:
                 st.error(f"❌ An error occurred: {e}")
@@ -396,13 +434,15 @@ if st.session_state.outline:
                                     }
                                     st.rerun()
 
-                # الشات التفاعلي الخاص بالدرس (معزول حسب رقم الدرس وبصمة الملف)
+                # الشات التفاعلي الخاص بالدرس (معزول حسب الكورس ورقم الدرس وبصمة الملف)
                 st.markdown("---")
                 st.subheader("💬 Lesson Chat")
+                active_doc_fp = doc_fp if use_pdf_grounding else None
                 session = st.session_state.chat_state.get_or_create_session(
                     lesson_number=lesson_num,
                     lesson_title=lesson_title or "",
-                    document_fingerprint=doc_fp,
+                    document_fingerprint=active_doc_fp,
+                    course_title=course_title,
                 )
 
                 for msg in session.messages:
@@ -415,18 +455,19 @@ if st.session_state.outline:
                 with col_q:
                     user_q = st.text_input(
                         "Ask a question about this lesson:",
-                        key=f"chat_input_{lesson_num}_{doc_fp}",
+                        key=f"chat_input_{course_title}_{lesson_num}_{active_doc_fp}",
                     )
                 with col_clr:
                     st.write("")
-                    if st.button("Clear", key=f"clear_chat_{lesson_num}_{doc_fp}"):
+                    if st.button("Clear", key=f"clear_chat_{course_title}_{lesson_num}_{active_doc_fp}"):
                         st.session_state.chat_state.clear_session(
                             lesson_number=lesson_num,
-                            document_fingerprint=doc_fp,
+                            document_fingerprint=active_doc_fp,
+                            course_title=course_title,
                         )
                         st.rerun()
 
-                if st.button("Send", key=f"send_chat_{lesson_num}_{doc_fp}"):
+                if st.button("Send", key=f"send_chat_{course_title}_{lesson_num}_{active_doc_fp}"):
                     if not user_q.strip():
                         st.warning("⚠️ Please type a question first.")
                     else:
@@ -438,12 +479,14 @@ if st.session_state.outline:
                                 lesson_ctx_obj = _dict_to_lesson_content(
                                     lesson_num, lesson_title or "", content
                                 )
+                                chat_doc = st.session_state.rag_doc if use_pdf_grounding else None
+                                chat_idx = st.session_state.rag_index if use_pdf_grounding else None
                                 chat_svc.ask(
                                     session=session,
                                     question=user_q,
                                     lesson=lesson_ctx_obj,
-                                    document=st.session_state.rag_doc,
-                                    index=st.session_state.rag_index,
+                                    document=chat_doc,
+                                    index=chat_idx,
                                 )
                                 st.rerun()
                             except Exception as e:

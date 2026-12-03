@@ -27,6 +27,7 @@ class ChatMessage:
 class LessonChatSession:
     lesson_number: int
     lesson_title: str
+    course_title: str = ""
     document_fingerprint: Optional[str] = None
     messages: List[ChatMessage] = field(default_factory=list)
 
@@ -54,7 +55,7 @@ class LessonChatSession:
 
 @dataclass
 class LessonChatState:
-    sessions: Dict[Tuple[int, Optional[str]], LessonChatSession] = field(
+    sessions: Dict[Tuple[str, int, Optional[str]], LessonChatSession] = field(
         default_factory=dict
     )
 
@@ -63,13 +64,16 @@ class LessonChatState:
         lesson_number: int,
         lesson_title: str = "",
         document_fingerprint: Optional[str] = None,
+        course_title: str = "",
     ) -> LessonChatSession:
-        key = (lesson_number, document_fingerprint)
+        norm_course = (course_title or "").strip().lower()
+        key = (norm_course, lesson_number, document_fingerprint)
         session = self.sessions.get(key)
         if session is None:
             session = LessonChatSession(
                 lesson_number=lesson_number,
                 lesson_title=lesson_title,
+                course_title=course_title,
                 document_fingerprint=document_fingerprint,
             )
             self.sessions[key] = session
@@ -81,8 +85,10 @@ class LessonChatState:
         self,
         lesson_number: int,
         document_fingerprint: Optional[str] = None,
+        course_title: str = "",
     ) -> None:
-        key = (lesson_number, document_fingerprint)
+        norm_course = (course_title or "").strip().lower()
+        key = (norm_course, lesson_number, document_fingerprint)
         if key in self.sessions:
             self.sessions[key].clear()
 
@@ -155,29 +161,37 @@ class LessonChatService:
 
         session.add_user_message(cleaned_q)
 
-        lesson_ctx = self._build_lesson_context(lesson)
-        pdf_ctx, cited_ids = self._retrieve_pdf_context(cleaned_q, document, index)
+        try:
+            lesson_ctx = self._build_lesson_context(lesson)
+            pdf_ctx, cited_ids = self._retrieve_pdf_context(cleaned_q, document, index)
 
-        system_prompt = (
-            "You are a helpful academic tutor answering student questions about a specific lesson. "
-            "Keep explanations clear, accurate, and grounded in the provided lesson and PDF passages "
-            "whenever available. Match the student's language."
-        )
-        if lesson_ctx:
-            system_prompt += f"\n\nCurrent Lesson Context:\n{lesson_ctx}"
-        if pdf_ctx:
-            system_prompt += f"\n\nRetrieved PDF Passages:\n{pdf_ctx}"
+            system_prompt = (
+                "You are a helpful academic tutor answering student questions about a specific lesson. "
+                "Keep explanations clear, accurate, and grounded in the provided lesson and PDF passages "
+                "whenever available. If a question is unrelated or unsupported by the lesson/PDF, politely state "
+                "what the lesson covers and answer only what is supported. Match the student's language."
+            )
+            if lesson_ctx:
+                system_prompt += f"\n\nCurrent Lesson Context:\n{lesson_ctx}"
+            if pdf_ctx:
+                system_prompt += f"\n\nRetrieved PDF Passages:\n{pdf_ctx}"
 
-        history_messages = [
-            {"role": m.role, "content": m.content}
-            for m in session.messages[-10:]
-            if m.role in ("user", "assistant")
-        ]
+            history_messages = [
+                {"role": m.role, "content": m.content}
+                for m in session.messages[-10:]
+                if m.role in ("user", "assistant")
+            ]
 
-        response = self.client.chat.completions.create(
-            model=self.model,
-            temperature=0.3,
-            messages=[{"role": "system", "content": system_prompt}, *history_messages],
-        )
-        answer = (response.choices[0].message.content or "").strip()
-        return session.add_assistant_message(answer, cited_chunk_ids=cited_ids)
+            response = self.client.chat.completions.create(
+                model=self.model,
+                temperature=0.3,
+                messages=[{"role": "system", "content": system_prompt}, *history_messages],
+            )
+            answer = (response.choices[0].message.content or "").strip()
+            if not answer:
+                answer = "I could not generate a response for that question based on the current lesson."
+            return session.add_assistant_message(answer, cited_chunk_ids=cited_ids)
+        except Exception as exc:
+            return session.add_assistant_message(
+                f"⚠️ Unable to answer right now ({exc}). Your conversation history has been preserved."
+            )
