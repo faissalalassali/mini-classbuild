@@ -35,3 +35,21 @@ pip install -r requirements.txt
 Copy-Item .env.example .env
 
 Set your GROQ_API_KEY inside .env or in your system environment variables. Never commit .env or real API keys to GitHub.
+
+## Commands
+
+Run the Streamlit application:
+
+python -m streamlit run app.py
+
+Run offline evaluation:
+
+python scripts/run_evaluation.py
+
+Run final verification:
+
+python scripts/final_check.py
+
+Run unit and end-to-end tests:
+
+python -m unittest discover -s tests -t . -v
